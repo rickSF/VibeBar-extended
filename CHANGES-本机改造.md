@@ -46,3 +46,17 @@ cargo build --release
 - 分享页的热力图只统计原索引管线内的 CLI，不含这三家。
 - VibeBar 内置的自动更新会拉官方 Release 并覆盖本定制版，需要关掉自动更新或每次更新后重新覆盖 exe。
 - 设置里的「CLI 路径」没有给这三家加输入框（它们不是 CLI）。
+
+## 追加（第二轮）
+
+- 三家新增来源补上「本地会话数」与分享页热力图（`token_index.rs` 的 `local_token_usage` / `range_token_usage` / `heatmap_token_usage` 都并入 extra 事件）。
+- 新增 `custom` 供应商：聚合 Agent Meter 已识别但不是内置卡片的 Agent；配置文件 `%APPDATA%\vibebar\custom-agents.json`，设置页「CLI 与更新」底部可自动扫描、补名称与安装路径、删除。
+- 侧栏排序：`btn.style.order` —— 已安装(0) → 本地日志模式(1) → 未安装(2)。
+- `ui/icons/custom-color.svg` 新增；`ui/app.js` 增加 `setupExtraAgentsPanel / renderExtraAgents`。
+- Tauri 命令：`list_extra_agents`、`upsert_extra_agent`、`remove_extra_agent`。
+
+## agy 说明
+
+Antigravity（agy）本来就是 VibeBar 内置供应商，原生解析 `~/.gemini/antigravity` 的会话库，无需再作为自定义 Agent 接入；
+本机 `agy` CLI 在 `~/.gemini/bin/agy.exe`，IDE 在 `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`，
+前者用于额度查询，后者只是 IDE 安装位置，不参与 CLI 探测。
