@@ -1,0 +1,58 @@
+[package]
+name = "vibebar"
+version = "0.1.16"
+description = "Lightweight cross-platform tray monitor for Antigravity, Codex, Claude Code, and Grok quotas and offline local token usage"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "vibebar_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# Zero OAuth dependencies by design: all AI quota auth & requests stay strictly inside each official CLI binary.
+# `tauri-plugin-updater` is used solely to check/download signed VibeBar releases from GitHub Releases.
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+auto-launch = "0.6"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "socks", "system-proxy"] }
+semver = "1"
+tokio = { version = "1", features = ["time"] }
+url = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+portable-pty = "0.9"
+vt100 = "0.18"
+rusqlite = { version = "0.32", features = ["bundled"] }
+regex = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+sys-locale = "0.3"
+zstd = "0.13"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tauri = { version = "2", features = ["linux-ksni"] }
+futures-lite = "2"
+zbus = "5"
+tempfile = "3"
+infer = "0.22"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep", "NSColor", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSResponder", "NSRunningApplication", "NSScreen", "NSStringDrawing", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry", "NSString"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "CALayer"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

@@ -1,0 +1,592 @@
+name: Release Desktop Builds
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.1.7)"
+        required: false
+        default: ""
+      notarize_macos:
+        description: "Notarize signed macOS artifacts with Apple"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  signing-preflight:
+    name: Check macOS Signing & Notarization Secrets
+    runs-on: ubuntu-latest
+    outputs:
+      macos_signed: ${{ steps.check.outputs.macos_signed }}
+      macos_notarized: ${{ steps.check.outputs.macos_notarized }}
+      updater_signed: ${{ steps.check.outputs.updater_signed }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            src-tauri/tauri.conf.json
+            src-tauri/Cargo.toml
+            release-notes/*
+          sparse-checkout-cone-mode: false
+
+      - name: Verify release version parity & release notes
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+
+          conf_ver = json.load(open("src-tauri/tauri.conf.json", encoding="utf-8"))["version"].strip()
+          cargo_text = open("src-tauri/Cargo.toml", encoding="utf-8").read()
+          m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_text)
+          if not m:
+              sys.exit("Could not parse [package] version in src-tauri/Cargo.toml")
+          cargo_ver = m.group(1).strip()
+
+          if conf_ver != cargo_ver:
+              sys.exit(f"Version mismatch: tauri.conf.json={conf_ver} vs Cargo.toml={cargo_ver}")
+
+          tag = os.environ.get("RELEASE_TAG", "").strip()
+          if tag:
+              tag_ver = tag.lstrip("vV")
+              if conf_ver != tag_ver:
+                  sys.exit(
+                      f"Release tag mismatch: tag={tag} (v{tag_ver}) vs tauri.conf.json={conf_ver}. "
+                      "Bump src-tauri/tauri.conf.json and src-tauri/Cargo.toml before tagging."
+                  )
+              notes_path = os.path.join("release-notes", f"v{tag_ver}.md")
+              if not os.path.isfile(notes_path) or not open(notes_path, encoding="utf-8").read().strip():
+                  sys.exit(
+                      f"Missing or empty release notes file: {notes_path}. "
+                      "Create release-notes/v<version>.md before tagging a release."
+                  )
+              print(f"Release notes verified: {notes_path}")
+          print(f"Release version parity OK: v{conf_ver}")
+          PY
+
+      - name: Validate signing secrets
+        id: check
+        shell: bash
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          VIBEBAR_UPDATER_PUBKEY: ${{ secrets.VIBEBAR_UPDATER_PUBKEY }}
+          REQUEST_NOTARIZE: ${{ github.event_name != 'workflow_dispatch' || inputs.notarize_macos }}
+        run: |
+          set -euo pipefail
+          sign_missing=()
+          [ -n "$MACOS_CERTIFICATE" ] || sign_missing+=("MACOS_CERTIFICATE")
+          [ -n "$MACOS_CERTIFICATE_PASSWORD" ] || sign_missing+=("MACOS_CERTIFICATE_PASSWORD")
+
+          notary_missing=()
+          [ -n "$APPLE_ID" ] || notary_missing+=("APPLE_ID")
+          [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] || notary_missing+=("APPLE_APP_SPECIFIC_PASSWORD")
+          [ -n "$APPLE_TEAM_ID" ] || notary_missing+=("APPLE_TEAM_ID")
+
+          if [ "${#sign_missing[@]}" -eq 0 ]; then
+            echo "macos_signed=true" >> "$GITHUB_OUTPUT"
+            echo "macOS Developer ID signing: ENABLED"
+          else
+            echo "macos_signed=false" >> "$GITHUB_OUTPUT"
+            printf '::warning::Missing macOS signing secrets (%s); macOS bundles will be unsigned.\n' "${sign_missing[*]}"
+          fi
+
+          if [ "${#sign_missing[@]}" -eq 0 ] && [ "$REQUEST_NOTARIZE" = "true" ] && [ "${#notary_missing[@]}" -eq 0 ]; then
+            echo "macos_notarized=true" >> "$GITHUB_OUTPUT"
+            echo "macOS Apple notarization: ENABLED"
+          else
+            echo "macos_notarized=false" >> "$GITHUB_OUTPUT"
+            if [ "${#sign_missing[@]}" -eq 0 ] && [ "$REQUEST_NOTARIZE" = "true" ] && [ "${#notary_missing[@]}" -gt 0 ]; then
+              printf '::warning::Missing Apple notarization secrets (%s); macOS bundles will be signed but NOT notarized.\n' "${notary_missing[*]}"
+            fi
+          fi
+
+          CONF_PUBKEY="$(python3 -c "import json; print((json.load(open('src-tauri/tauri.conf.json')).get('plugins', {}).get('updater', {}).get('pubkey') or '').strip())")"
+          EFFECTIVE_PUBKEY="${VIBEBAR_UPDATER_PUBKEY:-$CONF_PUBKEY}"
+
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            if [ -z "$EFFECTIVE_PUBKEY" ]; then
+              echo "::error::TAURI_SIGNING_PRIVATE_KEY is set, but no updater public key was found in secrets.VIBEBAR_UPDATER_PUBKEY or src-tauri/tauri.conf.json."
+              exit 1
+            fi
+            echo "updater_signed=true" >> "$GITHUB_OUTPUT"
+            echo "Tauri in-app updater signing: ENABLED (public key verified)"
+          else
+            echo "updater_signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Missing TAURI_SIGNING_PRIVATE_KEY secret; skipping updater .sig & latest.json generation."
+          fi
+
+  build:
+    needs: signing-preflight
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            bundles: app
+            arch: aarch64
+            label: macOS Apple Silicon (ARM64)
+            artifact: dist-macos-arm64
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            bundles: app
+            arch: x64
+            label: macOS Intel (x86_64)
+            artifact: dist-macos-x64
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: msi,nsis
+            arch: x64
+            label: Windows Intel/AMD (x64)
+            artifact: dist-windows-x64
+          - platform: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            bundles: nsis
+            arch: arm64
+            label: Windows ARM64
+            artifact: dist-windows-arm64
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+            arch: amd64
+            label: Linux (x86_64)
+            artifact: dist-linux-x64
+
+    name: Build · ${{ matrix.label }}
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build and packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            patchelf libfuse2 desktop-file-utils gstreamer1.0-tools \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            dbus-x11 xvfb xauth openbox wmctrl xdotool x11-utils libglib2.0-bin python3-dbus python3-gi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install cargo-binstall (macOS/Linux)
+        if: runner.os != 'Windows'
+        uses: taiki-e/install-action@cargo-binstall
+
+      - name: Install cargo-binstall (Windows)
+        if: runner.os == 'Windows'
+        uses: cargo-bins/cargo-binstall@v1.29.0
+
+      - name: Install Tauri CLI
+        run: cargo binstall -y tauri-cli@^2
+
+      - name: Import macOS Developer ID signing certificate
+        if: runner.os == 'macOS' && needs.signing-preflight.outputs.macos_signed == 'true'
+        shell: bash
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          certificate_path="${RUNNER_TEMP}/vibebar-signing.p12"
+          keychain_path="${RUNNER_TEMP}/vibebar-signing.keychain-db"
+          keychain_password="$(uuidgen)"
+
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$certificate_path"
+          security create-keychain -p "$keychain_password" "$keychain_path"
+          security set-keychain-settings -lut 21600 "$keychain_path"
+          security unlock-keychain -p "$keychain_password" "$keychain_path"
+          security import "$certificate_path" \
+            -k "$keychain_path" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -A \
+            -t cert \
+            -f pkcs12
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s \
+            -k "$keychain_password" \
+            "$keychain_path"
+          security list-keychains -d user -s "$keychain_path"
+
+          identity="$(
+            security find-identity -v -p codesigning "$keychain_path" \
+              | grep -E '"Developer ID Application:' \
+              | head -1 \
+              | sed -E 's/^[^"]*"([^"]+)".*$/\1/'
+          )"
+          if [ -z "$identity" ]; then
+            echo "::error::Imported certificate does not contain a Developer ID Application identity."
+            exit 1
+          fi
+
+          echo "VIBEBAR_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "VIBEBAR_CI_KEYCHAIN=$keychain_path" >> "$GITHUB_ENV"
+          echo "VIBEBAR_CI_CERTIFICATE=$certificate_path" >> "$GITHUB_ENV"
+          echo "Imported macOS signing identity: $identity"
+
+      - name: Build Tauri bundles (${{ matrix.target }})
+        working-directory: src-tauri
+        env:
+          CI: "true"
+          VIBEBAR_UPDATER_PUBKEY: ${{ secrets.VIBEBAR_UPDATER_PUBKEY }}
+        run: cargo tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+
+      - name: Sign & Notarize macOS App + Package DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_SIGNED: ${{ needs.signing-preflight.outputs.macos_signed }}
+          MACOS_NOTARIZED: ${{ needs.signing-preflight.outputs.macos_notarized }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          VERSION=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/VibeBar.app"
+          DMG_PATH="release-assets/VibeBar_${VERSION}_${{ matrix.arch }}.dmg"
+
+          notarize_with_retry() {
+            local target_file="$1"
+            local label="$2"
+            local attempts=3
+            local timeout="20m"
+            local status=0
+
+            for attempt in $(seq 1 "$attempts"); do
+              echo "Submitting ${label} to Apple notarytool (attempt ${attempt}/${attempts}) at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              set +e
+              xcrun notarytool submit "$target_file" \
+                --apple-id "$APPLE_ID" \
+                --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" \
+                --wait \
+                --timeout "$timeout" \
+                --output-format json
+              status=$?
+              set -e
+              if [ "$status" -eq 0 ]; then
+                echo "Notarization succeeded for ${label} at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+                return 0
+              fi
+              if [ "$attempt" -eq "$attempts" ]; then
+                echo "::error::notarytool failed for ${label} after ${attempts} attempts"
+                return "$status"
+              fi
+              echo "::warning::notarytool attempt ${attempt}/${attempts} failed (exit ${status}); retrying in 60s..."
+              sleep 60
+            done
+          }
+
+          if [ "$MACOS_SIGNED" = "true" ]; then
+            echo "::group::Sign VibeBar.app (Developer ID + Hardened Runtime)"
+            codesign --force --deep --options runtime --timestamp \
+              --keychain "$VIBEBAR_CI_KEYCHAIN" \
+              --sign "$VIBEBAR_SIGN_IDENTITY" \
+              "$APP_PATH"
+            codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+            echo "::endgroup::"
+
+            if [ "$MACOS_NOTARIZED" = "true" ]; then
+              echo "::group::Notarize & Staple VibeBar.app"
+              APP_ZIP="${RUNNER_TEMP}/VibeBar-${{ matrix.arch }}-notary.zip"
+              rm -f "$APP_ZIP"
+              (
+                cd "$(dirname "$APP_PATH")"
+                ditto -c -k --sequesterRsrc --keepParent "$(basename "$APP_PATH")" "$APP_ZIP"
+              )
+              notarize_with_retry "$APP_ZIP" "VibeBar.app (${{ matrix.arch }})"
+              rm -f "$APP_ZIP"
+              xcrun stapler staple "$APP_PATH"
+              xcrun stapler validate "$APP_PATH"
+              spctl -a -vv -t execute "$APP_PATH"
+              echo "::endgroup::"
+            fi
+          fi
+
+          STAGE=$(mktemp -d)
+          cp -R "$APP_PATH" "$STAGE/VibeBar.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "VibeBar" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH"
+          rm -rf "$STAGE"
+
+          if [ "$MACOS_SIGNED" = "true" ]; then
+            echo "::group::Sign & Notarize DMG"
+            codesign --force --timestamp \
+              --keychain "$VIBEBAR_CI_KEYCHAIN" \
+              --sign "$VIBEBAR_SIGN_IDENTITY" \
+              "$DMG_PATH"
+            codesign --verify --verbose=2 "$DMG_PATH"
+            if [ "$MACOS_NOTARIZED" = "true" ]; then
+              notarize_with_retry "$DMG_PATH" "$(basename "$DMG_PATH")"
+              xcrun stapler staple "$DMG_PATH"
+              xcrun stapler validate "$DMG_PATH"
+            fi
+            echo "::endgroup::"
+          fi
+
+          if [ "${{ needs.signing-preflight.outputs.updater_signed }}" = "true" ]; then
+            echo "::group::Package & Sign macOS Updater Archive (.app.tar.gz)"
+            UPDATER_TAR="release-assets/VibeBar_${VERSION}_${{ matrix.arch }}.app.tar.gz"
+            COPYFILE_DISABLE=1 tar -czf "$UPDATER_TAR" -C "$(dirname "$APP_PATH")" "$(basename "$APP_PATH")"
+            TAURI_SIGNING_PRIVATE_KEY="${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" \
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}" \
+              cargo tauri signer sign --app-version "$VERSION" "$UPDATER_TAR"
+            echo "::endgroup::"
+          fi
+
+          ls -lh release-assets/
+
+      - name: Clean up temporary macOS signing keychain
+        if: always() && runner.os == 'macOS' && needs.signing-preflight.outputs.macos_signed == 'true'
+        shell: bash
+        run: |
+          if [ -n "${VIBEBAR_CI_KEYCHAIN:-}" ] && [ -f "${VIBEBAR_CI_KEYCHAIN}" ]; then
+            security delete-keychain "$VIBEBAR_CI_KEYCHAIN" || true
+          fi
+          if [ -n "${VIBEBAR_CI_CERTIFICATE:-}" ] && [ -f "${VIBEBAR_CI_CERTIFICATE}" ]; then
+            rm -f "$VIBEBAR_CI_CERTIFICATE" || true
+          fi
+
+      - name: Collect Windows release bundles
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          UPDATER_SIGNED: ${{ needs.signing-preflight.outputs.updater_signed }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $base = "src-tauri/target/${{ matrix.target }}/release/bundle"
+          if (Test-Path "$base/msi") {
+            Copy-Item "$base/msi/*.msi" release-assets/ -ErrorAction SilentlyContinue
+          }
+          if (Test-Path "$base/nsis") {
+            Copy-Item "$base/nsis/*.exe" release-assets/ -ErrorAction SilentlyContinue
+          }
+          if ($env:UPDATER_SIGNED -eq "true") {
+            $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
+            Get-ChildItem release-assets/*-setup.exe, release-assets/*.msi -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "Signing Windows updater bundle: $($_.Name) (v$version)"
+              cargo tauri signer sign --app-version $version $_.FullName
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
+          Get-ChildItem release-assets/
+
+      - name: Collect and check Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          base="src-tauri/target/${{ matrix.target }}/release/bundle"
+          name="VibeBar_${version}_${{ matrix.arch }}"
+          mkdir -p release-assets
+          cp "$base/deb/$name.deb" "$base/appimage/$name.AppImage" release-assets/
+
+          # Inspect the actual installers before signing, without installing or mounting them.
+          deb="$PWD/release-assets/$name.deb"
+          appimage="$PWD/release-assets/$name.AppImage"
+          test "$(dpkg-deb -f "$deb" Architecture)" = "${{ matrix.arch }}"
+          test "$(dpkg-deb -f "$deb" Version)" = "$version"
+          file "$appimage" | grep -q 'ELF 64-bit.*x86-64'
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          dpkg-deb -x "$deb" "$stage/deb"
+          (cd "$stage" && "$appimage" --appimage-extract >/dev/null)
+          test -x "$stage/squashfs-root/AppRun"
+          for root in "$stage/deb" "$stage/squashfs-root"; do
+            test -x "$root/usr/bin/vibebar"
+            file "$root/usr/bin/vibebar" | grep -q 'ELF 64-bit.*x86-64'
+            desktop-file-validate "$root/usr/share/applications/VibeBar.desktop"
+          done
+          bash scripts/ci-linux-smoke.sh "$stage/deb/usr/bin/vibebar"
+          APPIMAGE="$appimage" APPDIR="$stage/squashfs-root" \
+            bash scripts/ci-linux-smoke.sh "$stage/squashfs-root/AppRun"
+          # A manually extracted AppRun has no outer image to replace.
+          env -u APPIMAGE -u APPDIR bash scripts/ci-linux-smoke.sh "$stage/squashfs-root/AppRun"
+
+      - name: Sign Linux updater bundles
+        if: runner.os == 'Linux' && needs.signing-preflight.outputs.updater_signed == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          for package in release-assets/*.AppImage release-assets/*.deb; do
+            cargo tauri signer sign --app-version "$version" "$package"
+            test -s "$package.sig"
+          done
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [signing-preflight, build]
+    runs-on: ubuntu-latest
+    if: github.ref_type == 'tag' || inputs.tag != ''
+
+    steps:
+      - name: Checkout release notes
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            release-notes/*
+          sparse-checkout-cone-mode: false
+
+      - name: Download all platform bundles
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate Tauri updater latest.json
+        if: needs.signing-preflight.outputs.updater_signed == 'true'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import datetime, glob, json, os
+
+          tag = os.environ["RELEASE_TAG"].strip()
+          version = tag.lstrip("vV")
+          repo = os.environ["REPO"]
+          base_url = f"https://github.com/{repo}/releases/download/{tag}"
+
+          def find_signed(pattern):
+              matches = sorted(glob.glob(os.path.join("release-assets", pattern)))
+              for path in matches:
+                  sig_path = path + ".sig"
+                  if os.path.isfile(sig_path):
+                      sig = open(sig_path, "r", encoding="utf-8").read().strip()
+                      return {
+                          "signature": sig,
+                          "url": f"{base_url}/{os.path.basename(path)}",
+                      }
+              return None
+
+          platforms = {}
+          required_mapping = [
+              ("darwin-aarch64", "*_aarch64.app.tar.gz"),
+              ("darwin-x86_64", "*_x64.app.tar.gz"),
+              ("windows-x86_64-nsis", "*_x64-setup.exe"),
+              ("windows-x86_64-msi", "*_x64*.msi"),
+              ("windows-aarch64-nsis", "*_arm64-setup.exe"),
+              # No generic Linux fallback: an unknown package must not replace itself with an AppImage.
+              ("linux-x86_64-appimage", f"VibeBar_{version}_amd64.AppImage"),
+              ("linux-x86_64-deb", f"VibeBar_{version}_amd64.deb"),
+          ]
+          missing = []
+          for key, pat in required_mapping:
+              entry = find_signed(pat)
+              if entry:
+                  platforms[key] = entry
+              else:
+                  missing.append(f"{key} ({pat})")
+
+          if missing:
+              raise SystemExit(f"Missing signed updater artifacts for targets: {', '.join(missing)}")
+
+          # Alias generic arch keys safely so installs without installer-specific targets still resolve.
+          if "windows-x86_64-nsis" in platforms:
+              platforms["windows-x86_64"] = platforms["windows-x86_64-nsis"]
+          platforms["windows-aarch64"] = platforms["windows-aarch64-nsis"]
+
+          notes_file = os.path.join("release-notes", f"v{version}.md")
+          updater_notes = f"VibeBar {tag}"
+          if os.path.isfile(notes_file):
+              raw_notes = open(notes_file, "r", encoding="utf-8").read().strip()
+              if raw_notes:
+                  updater_notes = raw_notes
+
+          manifest = {
+              "version": version,
+              "notes": updater_notes,
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+          out_path = os.path.join("release-assets", "latest.json")
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Build release notes
+        id: notes
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          MACOS_NOTARIZED: ${{ needs.signing-preflight.outputs.macos_notarized }}
+          MACOS_SIGNED: ${{ needs.signing-preflight.outputs.macos_signed }}
+        run: |
+          set -euo pipefail
+          TAG_VER="${RELEASE_TAG#v}"
+          TAG_VER="${TAG_VER#V}"
+          NOTES_FILE="release-notes/v${TAG_VER}.md"
+          if [ ! -f "$NOTES_FILE" ] || [ ! -s "$NOTES_FILE" ]; then
+            echo "::error::Missing or empty release notes file: $NOTES_FILE"
+            exit 1
+          fi
+          cp "$NOTES_FILE" release-body.md
+          if [ "$MACOS_NOTARIZED" != "true" ]; then
+            echo "" >> release-body.md
+            if [ "$MACOS_SIGNED" = "true" ]; then
+              echo "> **macOS build note**: Signed with Apple Developer ID (notarization skipped for this build)." >> release-body.md
+            else
+              echo "> **macOS build note**: Unsigned build — right-click \`VibeBar.app\` -> Open (or run \`xattr -cr /Applications/VibeBar.app\`)." >> release-body.md
+            fi
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          name: "VibeBar ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}"
+          draft: false
+          prerelease: false
+          files: release-assets/*
+          body_path: release-body.md

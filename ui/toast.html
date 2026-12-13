@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VibeBar Alert</title>
+    <script src="./theme-init.js"></script>
+    <link rel="stylesheet" href="./toast.css" />
+  </head>
+  <body>
+    <main class="desktop-toast" id="desktop-toast" role="alert">
+      <span class="dt-icon" id="dt-icon" aria-hidden="true"></span>
+      <div class="dt-body">
+        <div class="dt-top">
+          <span class="dt-brand">VibeBar</span>
+          <span class="dt-title" id="dt-title"></span>
+          <span class="dt-pct" id="dt-pct"></span>
+          <span class="dt-test-tag hidden" id="dt-test-tag"></span>
+        </div>
+        <div class="dt-sub" id="dt-sub"></div>
+        <div class="dt-meta" id="dt-meta"></div>
+      </div>
+      <button type="button" class="dt-close" id="dt-close" aria-label="Dismiss">
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
+          <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        </svg>
+      </button>
+      <div class="dt-progress" id="dt-progress"></div>
+    </main>
+    <script src="./toast.js"></script>
+  </body>
+</html>

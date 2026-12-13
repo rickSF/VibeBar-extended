@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="300" viewBox="0 0 1200 300"
+     role="img" aria-labelledby="cmp-zh-title cmp-zh-desc">
+  <title id="cmp-zh-title">第三方 OAuth 直连查额度工具与 VibeBar 官方 CLI 方案对比</title>
+  <desc id="cmp-zh-desc">左右对比第三方提取 OAuth 凭证直连私有接口的高封号风险，与 VibeBar 本地调用原版 agy、codex、claude、grok、kimi、mmx 官方 CLI 的零 OAuth 合规架构。</desc>
+
+  <!-- Outer Swiss Alabaster canvas -->
+  <rect x="0" y="0" width="1200" height="300" rx="22" fill="#F3F4F6"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="298.5" rx="21.25" fill="none" stroke="#E2E5EB" stroke-width="1.5"/>
+
+  <!-- Left panel: Risky Direct OAuth -->
+  <g id="panel-risk-zh">
+    <rect x="28" y="26" width="558" height="248" rx="18" fill="#FFFFFF" stroke="#E7D6D3" stroke-width="1.2"/>
+    <rect x="48" y="48" width="218" height="24" rx="12" fill="#FFF1EE"/>
+    <circle cx="62" cy="60" r="4" fill="#DC2626"/>
+    <text x="74" y="64" fill="#B42318" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="700">第三方 OAuth 直连监控工具</text>
+    <text x="564" y="64" text-anchor="end" fill="#DC2626" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="700">高封号风险</text>
+
+    <line x1="48" y1="86" x2="566" y2="86" stroke="#ECEEF2" stroke-width="1"/>
+
+    <text x="52" y="118" fill="#DC2626" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">✕</text>
+    <text x="76" y="118" fill="#141518" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">读取系统钥匙串或本地目录中的个人 OAuth 凭证</text>
+
+    <text x="52" y="154" fill="#DC2626" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">✕</text>
+    <text x="76" y="154" fill="#141518" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">代码内硬编码提取出的官方 client_id 与 client_secret</text>
+
+    <text x="52" y="190" fill="#DC2626" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">✕</text>
+    <text x="76" y="190" fill="#141518" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">伪造 User-Agent 直接高频轮询厂商内部私有接口</text>
+
+    <text x="52" y="226" fill="#DC2626" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">✕</text>
+    <text x="76" y="226" fill="#5B616E" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">第三方复用个人 OAuth 令牌，触碰平台服务条款红线</text>
+  </g>
+
+  <!-- Right panel: VibeBar Official CLIs -->
+  <g id="panel-safe-zh">
+    <defs>
+      <radialGradient id="obs-glow-zh" cx="92%" cy="10%" r="55%">
+        <stop offset="0%" stop-color="#FF4522" stop-opacity="0.22"/>
+        <stop offset="100%" stop-color="#131416" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <rect x="614" y="26" width="558" height="248" rx="18" fill="#131416"/>
+    <rect x="614" y="26" width="558" height="248" rx="18" fill="url(#obs-glow-zh)"/>
+    <rect x="614.6" y="26.6" width="556.8" height="246.8" rx="17.4" fill="none" stroke="#2A2D34" stroke-width="1.2"/>
+
+    <rect x="634" y="48" width="212" height="24" rx="12" fill="#1E2026"/>
+    <circle cx="648" cy="60" r="4" fill="#4ADE80"/>
+    <text x="660" y="64" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="700">VibeBar · 原版官方 CLI</text>
+    <text x="1150" y="64" text-anchor="end" fill="#4ADE80" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="700">账号零风险</text>
+
+    <line x1="634" y1="86" x2="1152" y2="86" stroke="#252830" stroke-width="1"/>
+
+    <text x="638" y="118" fill="#4ADE80" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">✓</text>
+    <text x="662" y="118" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">零钥匙串读取、零 OAuth 令牌接触、无内置密钥</text>
+
+    <text x="638" y="154" fill="#4ADE80" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">✓</text>
+    <text x="662" y="154" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">零 AI 接口请求 — 本地直调原版 agy/codex/claude/grok/kimi/mmx</text>
+
+    <text x="638" y="190" fill="#4ADE80" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">✓</text>
+    <text x="662" y="190" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">智能随机抖动 + 空闲异常梯度退避，支持零唤醒手动模式</text>
+
+    <text x="638" y="226" fill="#4ADE80" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">✓</text>
+    <text x="662" y="226" fill="#B4B9C4" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="500">纯离线只读本地日志，精确统计 Token 消耗与缓存命中率</text>
+  </g>
+</svg>

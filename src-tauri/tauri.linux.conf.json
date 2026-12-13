@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "publisher": "VibeBar contributors",
+    "homepage": "https://github.com/NanmiCoder/VibeBar",
+    "category": "Utility",
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      },
+      "deb": {
+        "depends": ["xdg-utils"],
+        "recommends": ["wl-clipboard", "xclip", "gstreamer1.0-plugins-good"]
+      }
+    }
+  }
+}
