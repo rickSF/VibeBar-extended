@@ -4,7 +4,7 @@ mod claude_quota;
 mod cli_proxy;mod codebuddy_quota;
 mod codex_quota;
 mod commandcode_quota;
-mod extra_usage;
+pub mod extra_usage;
 mod grok_quota;
 mod hover_preview;
 mod kimi_quota;
@@ -6521,3 +6521,4 @@ mod tests {
         assert!(has_custom_provider_path(PROVIDER_QODER, &settings));
     }
 }
+

@@ -60,3 +60,17 @@ cargo build --release
 Antigravity（agy）本来就是 VibeBar 内置供应商，原生解析 `~/.gemini/antigravity` 的会话库，无需再作为自定义 Agent 接入；
 本机 `agy` CLI 在 `~/.gemini/bin/agy.exe`，IDE 在 `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`，
 前者用于额度查询，后者只是 IDE 安装位置，不参与 CLI 探测。
+
+## 第三轮：改为完全原生解析（不依赖 Agent Meter）
+
+- 删除对 `~/.agent-meter/meter.db` 的依赖，`extra_usage.rs` 重写为本机原生解析：
+  - WorkBuddy：`~/.workbuddy/projects/**/*.jsonl` → `providerData.rawUsage`
+  - dsh：`~/.dsh/sessions/**/session*.jsonl(.zstd)` 多帧 zstd → `assistant/message` 的 usage
+  - 豆包工作：`%LOCALAPPDATA%\DoubaoWork\User Data\<profile>\IndexedDB\chrome_doubaowork-chat*.indexeddb.leveldb`
+    原生 LevelDB（.ldb 表 + .log WAL + snappy）→ V8 structured-clone → `context_window_usage`
+  - 自定义 Agent：按设置里的安装路径递归扫 jsonl，通用 usage 字段识别
+- WorkBuddy 首次全量扫描 1.38 GB 约 30 秒；新增增量索引 `%APPDATA%\vibebar\workbuddy-index.json`
+  （按文件 mtime/size 记录已解析字节），之后扫描 1.3 秒。
+- 豆包工作上游只在任务进行中保留 usage，任务结束即删除；若本机有旧 `~/.tokenmeter/tokenmeter.db`
+  会作为历史回填读入（纯文件读取，没有该文件也不影响运行）。
+- 实测：WorkBuddy 77,365 条 / 536 会话；dsh 1,928 条 / 17 会话。
